@@ -1,0 +1,8 @@
+[package]
+name = "build-your-own-git"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+flate2 = "1.0"
+sha1 = "0.10.5"
