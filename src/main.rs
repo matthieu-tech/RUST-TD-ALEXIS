@@ -144,6 +144,105 @@ fn main() {
             println!("{}", tree_hash);
         }
 
+        // ================= GIT COMMIT-TREE (Stage 6) =================
+        "commit-tree" => {
+            // Parse arguments
+            if args.len() < 4 {
+                eprintln!("Usage: git commit-tree <tree_sha> [-p <parent_sha>]... -m <message>");
+                return;
+            }
+
+            let tree_sha = &args[2];
+            let mut parents = Vec::new();
+            let mut message = String::new();
+            
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-p" => {
+                        if i + 1 < args.len() {
+                            parents.push(args[i + 1].clone());
+                            i += 2;
+                        } else {
+                            eprintln!("Error: -p requires a parent SHA");
+                            return;
+                        }
+                    }
+                    "-m" => {
+                        if i + 1 < args.len() {
+                            message = args[i + 1].clone();
+                            i += 2;
+                        } else {
+                            eprintln!("Error: -m requires a message");
+                            return;
+                        }
+                    }
+                    _ => {
+                        eprintln!("Unknown option: {}", args[i]);
+                        return;
+                    }
+                }
+            }
+
+            if message.is_empty() {
+                eprintln!("Error: commit message is required");
+                return;
+            }
+
+            // Get current timestamp
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            
+            // Get timezone (simplified - just use +0000)
+            let timezone = "+0000";
+            
+            // Author and committer info (you can hardcode or read from environment)
+            let author_name = "Your Name";
+            let author_email = "you@example.com";
+            
+            // Build commit content
+            let mut commit_content = String::new();
+            commit_content.push_str(&format!("tree {}\n", tree_sha));
+            
+            // Add parent(s) if any
+            for parent in &parents {
+                commit_content.push_str(&format!("parent {}\n", parent));
+            }
+            
+            commit_content.push_str(&format!("author {} <{}> {} {}\n", 
+                author_name, author_email, timestamp, timezone));
+            commit_content.push_str(&format!("committer {} <{}> {} {}\n", 
+                author_name, author_email, timestamp, timezone));
+            commit_content.push_str("\n"); // Blank line
+            commit_content.push_str(&message);
+            commit_content.push_str("\n");
+            
+            // Build Git commit object format: "commit <size>\0<content>"
+            let header = format!("commit {}\0", commit_content.len());
+            let mut store = Vec::new();
+            store.extend(header.as_bytes());
+            store.extend(commit_content.as_bytes());
+            
+            // Compute SHA-1 hash
+            let mut hasher = Sha1::new();
+            hasher.update(&store);
+            let hash = hasher.finalize();
+            let hash_str = format!("{:x}", hash);
+            println!("{}", hash_str);
+            
+            // Compress and store
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(&store).unwrap();
+            let compressed = encoder.finish().unwrap();
+            
+            let dir_path = format!(".git/objects/{}", &hash_str[0..2]);
+            fs::create_dir_all(&dir_path).unwrap();
+            let file_path = format!("{}/{}", &dir_path, &hash_str[2..]);
+            fs::write(&file_path, compressed).unwrap();
+        }
+
         // ================= UNKNOWN COMMAND =================
         _ => {
             eprintln!("Unknown command: {}", args[1]);
