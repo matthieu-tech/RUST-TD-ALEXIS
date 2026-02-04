@@ -1,1 +1,9 @@
 /target
+/test_clone
+
+# Test artifacts
+file1.txt
+file2.txt
+newfile.txt
+test.txt
+subdir/

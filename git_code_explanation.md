@@ -1,133 +1,70 @@
 # Git Implementation - Stage by Stage Explanation
 
 ## Overview
-Your code implements a mini-Git in Rust that can create repositories, store files, and manage tree structures.
+
+This code implements a mini-Git in Rust covering 7 stages: repository initialization, object reading/writing, tree operations, commits, and remote cloning.
 
 ---
 
-## 🔧 Dependencies & Imports
+## Dependencies & Imports
 
 ```rust
-use std::env;           // To read command-line arguments
-use std::fs;            // File system operations (read/write files)
-use std::io::{Read, Write};  // Read and write data
-use std::path::{Path, PathBuf};  // Work with file paths
-use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};  // Compression
-use sha1::{Sha1, Digest};  // SHA-1 hashing (Git uses SHA-1)
+use std::env;           // Command-line arguments
+use std::fs;            // File system operations
+use std::io::{Read, Write, Cursor};  // Read/write data + in-memory cursor
+use std::path::{Path, PathBuf};      // File paths
+use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};  // Zlib compression
+use sha1::{Sha1, Digest};           // SHA-1 hashing
+use std::collections::HashMap;       // Key-value store for unpacked objects
+use reqwest::blocking::Client;       // HTTP client for clone
 ```
 
 **Why these?**
 - Git compresses everything with **zlib**
 - Git identifies objects by their **SHA-1 hash**
-- Need file operations to read/write to `.git/objects/`
+- `reqwest` is needed for HTTP-based `git clone`
+- `HashMap` stores unpacked objects during clone
 
 ---
 
-## 📋 STAGE 1: `git init`
+## STAGE 1: `git init`
 
 ```rust
 "init" => {
-    // Create .git directory
-    if let Err(e) = fs::create_dir(".git") {
-        eprintln!("Failed to create .git folder: {}", e);
-        std::process::exit(1);
-    }
-    
-    // Create .git/objects (stores all Git objects: blobs, trees, commits)
-    if let Err(e) = fs::create_dir(".git/objects") {
-        eprintln!("Failed to create .git/objects folder: {}", e);
-        std::process::exit(1);
-    }
-    
-    // Create .git/refs (stores branch references)
-    if let Err(e) = fs::create_dir(".git/refs") {
-        eprintln!("Failed to create .git/refs folder: {}", e);
-        std::process::exit(1);
-    }
-    
-    // Create .git/HEAD (points to current branch)
-    if let Err(e) = fs::write(".git/HEAD", "ref: refs/heads/main\n") {
-        eprintln!("Failed to write .git/HEAD: {}", e);
-        std::process::exit(1);
-    }
-    
+    fs::create_dir(".git")?;
+    fs::create_dir(".git/objects")?;
+    fs::create_dir(".git/refs")?;
+    fs::write(".git/HEAD", "ref: refs/heads/main\n")?;
     println!("Initialized git directory");
 }
 ```
 
 **What it does:**
 1. Creates `.git/` folder (the repository)
-2. Creates `.git/objects/` (where file content is stored)
+2. Creates `.git/objects/` (where file content is stored as blobs/trees/commits)
 3. Creates `.git/refs/` (where branch pointers live)
-4. Creates `.git/HEAD` file containing `ref: refs/heads/main`
+4. Creates `.git/HEAD` pointing to `refs/heads/main`
 
-**Real Git equivalent:** `git init`
-
-**Git Structure Created:**
+**Git structure created:**
 ```
 .git/
-├── objects/    ← All files stored here as blobs/trees
-├── refs/       ← Branch pointers
-└── HEAD        ← Points to current branch
+├── objects/    <- All objects stored here (blobs, trees, commits)
+├── refs/       <- Branch pointers
+└── HEAD        <- Points to current branch
 ```
 
 ---
 
-## 📖 STAGE 2: `git cat-file -p <hash>`
-
-```rust
-"cat-file" => {
-    // Check correct usage
-    if args.len() != 4 || args[2] != "-p" {
-        eprintln!("Usage: git cat-file -p <hash>");
-        return;
-    }
-    
-    let hash = &args[3];  // e.g., "abc123def456..."
-    
-    // Git stores objects as: .git/objects/ab/c123def456...
-    // First 2 chars = directory, rest = filename
-    let path = format!(".git/objects/{}/{}", &hash[0..2], &hash[2..]);
-    
-    // Read the compressed file
-    let compressed = fs::read(&path).unwrap_or_else(|e| {
-        eprintln!("Failed to read object file {}: {}", path, e);
-        std::process::exit(1);
-    });
-
-    // Decompress using zlib
-    let mut decoder = ZlibDecoder::new(&compressed[..]);
-    let mut decompressed = Vec::new();
-    decoder.read_to_end(&mut decompressed).unwrap_or_else(|e| {
-        eprintln!("Failed to decompress object {}: {}", path, e);
-        std::process::exit(1);
-    });
-
-    // Git object format: "blob 12\0Hello, Git!"
-    //                     ^^^^^^^^^ header
-    //                            ^ null byte
-    //                              ^^^^^^^^^^^ content
-    
-    // Find the null byte separating header and content
-    let null_index = decompressed.iter().position(|&b| b == 0).unwrap_or_else(|| {
-        eprintln!("Invalid object format: missing null byte");
-        std::process::exit(1);
-    });
-
-    // Extract content (everything after null byte)
-    let content = &decompressed[null_index + 1..];
-    print!("{}", String::from_utf8_lossy(content));
-}
-```
+## STAGE 2: `git cat-file -p <hash>`
 
 **What it does:**
-1. Takes a hash like `abc123def456...`
-2. Finds the file at `.git/objects/ab/c123def456...`
-3. Decompresses it (Git uses zlib compression)
-4. Removes the header (e.g., `blob 12\0`)
+1. Takes a SHA-1 hash (40 hex characters)
+2. Finds the object file at `.git/objects/<first-2-chars>/<remaining-38-chars>`
+3. Decompresses it with zlib
+4. Skips the header (`blob <size>\0`) by finding the null byte
 5. Prints the actual content
 
-**Git Object Format:**
+**Git object format:**
 ```
 "blob 12\0Hello, Git!"
  ^^^^                    type (blob, tree, commit)
@@ -136,311 +73,186 @@ use sha1::{Sha1, Digest};  // SHA-1 hashing (Git uses SHA-1)
           ^^^^^^^^^^^    actual content
 ```
 
-**Real Git equivalent:** `git cat-file -p <hash>`
-
-**Example:**
-```bash
-cargo run -- cat-file -p abc123
-# Output: Hello, Git!
+**Key code:**
+```rust
+let null_index = decompressed.iter().position(|&b| b == 0).unwrap();
+let content = &decompressed[null_index + 1..];
+print!("{}", String::from_utf8_lossy(content));
 ```
+
+`print!` is used (not `println!`) to avoid adding an extra newline.
 
 ---
 
-## 💾 STAGE 3: `git hash-object -w <file>`
-
-```rust
-"hash-object" => {
-    if args.len() != 4 || args[2] != "-w" {
-        eprintln!("Usage: git hash-object -w <file>");
-        return;
-    }
-
-    let filename = &args[3];
-    
-    // Read the file content
-    let content = fs::read(filename).unwrap_or_else(|e| {
-        eprintln!("Failed to read file {}: {}", filename, e);
-        std::process::exit(1);
-    });
-
-    // Build Git blob format: "blob <size>\0<content>"
-    let header = format!("blob {}\0", content.len());
-    let mut store = Vec::new();
-    store.extend(header.as_bytes());  // Add "blob 12\0"
-    store.extend(&content);            // Add actual content
-
-    // Compute SHA-1 hash of the entire store (header + content)
-    let mut hasher = Sha1::new();
-    hasher.update(&store);
-    let hash = hasher.finalize();
-    let hash_str = format!("{:x}", hash);  // Convert to hex string
-    println!("{}", hash_str);
-
-    // Compress the blob using zlib
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(&store).unwrap();
-    let compressed = encoder.finish().unwrap();
-
-    // Save compressed blob to .git/objects/ab/c123def...
-    let dir_path = format!(".git/objects/{}", &hash_str[0..2]);
-    fs::create_dir_all(&dir_path).unwrap();  // Create directory if needed
-    let file_path = format!("{}/{}", &dir_path, &hash_str[2..]);
-    fs::write(&file_path, compressed).unwrap();
-}
-```
+## STAGE 3: `git hash-object -w <file>`
 
 **What it does:**
-1. Reads a file (e.g., `test.txt`)
-2. Creates Git blob format: `blob <size>\0<content>`
-3. Computes SHA-1 hash of this blob
+1. Reads a file
+2. Creates the blob format: `blob <size>\0<content>`
+3. Computes SHA-1 hash of the full blob (header + content)
 4. Compresses it with zlib
-5. Saves it to `.git/objects/<first-2-chars>/<rest-of-hash>`
-6. Prints the hash
+5. Stores it in `.git/objects/<xx>/<rest>`
+6. Prints the 40-char hex hash
 
 **Why split the hash into directory + filename?**
-- Performance: Millions of files in one directory is slow
-- Git uses first 2 chars as subdirectory name
-- Example: hash `abc123...` → `.git/objects/ab/c123...`
+- Performance: millions of files in one directory is slow
+- Git uses first 2 chars as subdirectory: hash `abc123...` -> `.git/objects/ab/c123...`
 
-**Real Git equivalent:** `git hash-object -w <file>`
-
-**Example:**
-```bash
-echo "Hello, Git!" > test.txt
-cargo run -- hash-object -w test.txt
-# Output: 8ab686eafeb1f44702738c8b0f24f2567c36da6d
+**Key detail:** before writing, we check if the object already exists to avoid overwriting read-only files created by the real `git`:
+```rust
+if !Path::new(&file_path).exists() {
+    fs::write(&file_path, compressed).unwrap();
+}
 ```
 
 ---
 
-## 🌳 STAGE 4: `git ls-tree --name-only <tree_hash>`
-
-```rust
-"ls-tree" => {
-    if args.len() != 4 || args[2] != "--name-only" {
-        eprintln!("Usage: git ls-tree --name-only <tree_hash>");
-        return;
-    }
-
-    let tree_hash = &args[3];
-    let path = format!(".git/objects/{}/{}", &tree_hash[0..2], &tree_hash[2..]);
-    
-    // Read and decompress the tree object
-    let compressed = fs::read(&path).unwrap_or_else(|e| {
-        eprintln!("Failed to read tree object {}: {}", path, e);
-        std::process::exit(1);
-    });
-
-    let mut decoder = ZlibDecoder::new(&compressed[..]);
-    let mut decompressed = Vec::new();
-    decoder.read_to_end(&mut decompressed).unwrap();
-
-    // Skip the header "tree 123\0"
-    let null_index = decompressed.iter().position(|&b| b == 0).unwrap();
-    let entries = &decompressed[null_index + 1..];
-
-    // Parse tree entries
-    let mut i = 0;
-    while i < entries.len() {
-        // Format: "100644 filename\0<20-byte-sha1>"
-        
-        // Read mode (e.g., "100644")
-        let mode_end = entries[i..].iter().position(|&b| b == b' ').unwrap();
-        i += mode_end + 1;
-        
-        // Read filename
-        let name_end = entries[i..].iter().position(|&b| b == 0).unwrap();
-        let name = &entries[i..i + name_end];
-        i += name_end + 1;
-        
-        // Skip SHA-1 (20 bytes)
-        i += 20;
-        
-        // Print the filename
-        println!("{}", String::from_utf8_lossy(name));
-    }
-}
-```
+## STAGE 4: `git ls-tree --name-only <tree_hash>`
 
 **What it does:**
-1. Takes a tree hash (trees store directory contents)
-2. Decompresses the tree object
-3. Parses entries in format: `<mode> <name>\0<20-byte-sha>`
+1. Reads and decompresses a tree object
+2. Skips the header (`tree <size>\0`)
+3. Parses binary entries in format: `<mode> <name>\0<20-byte-sha>`
 4. Prints each filename
 
-**Tree Object Format:**
+**Tree entry format (binary):**
 ```
-"tree 85\0100644 file1.txt\0<20-bytes>40000 subdir\0<20-bytes>"
- ^^^^^^^^ header
-          ^^^^^^ mode (file type)
-                 ^^^^^^^^^ filename
-                          ^ null byte
-                           ^^^^^^^^^ SHA-1 hash (binary, 20 bytes)
+<mode><space><name><null><20-byte-SHA-1>
 ```
 
-**File Modes:**
+**File modes:**
 - `100644` = regular file
 - `100755` = executable file
-- `40000` = directory (subdirectory)
+- `40000`  = directory (subdirectory/sub-tree)
 
-**Real Git equivalent:** `git ls-tree --name-only <hash>`
-
----
-
-## 🌲 STAGE 5: `git write-tree`
-
-This is the most complex! It recursively creates tree objects for the entire directory.
-
-### Main Function
-
+**Parsing loop:**
 ```rust
-"write-tree" => {
-    let tree_hash = write_tree(Path::new("."));
-    println!("{}", tree_hash);
+while i < entries.len() {
+    // Read mode until space
+    let mode_end = entries[i..].iter().position(|&b| b == b' ').unwrap();
+    i += mode_end + 1;
+    // Read name until null byte
+    let name_end = entries[i..].iter().position(|&b| b == 0).unwrap();
+    let name = &entries[i..i + name_end];
+    i += name_end + 1;
+    // Skip 20-byte SHA-1
+    i += 20;
+    println!("{}", String::from_utf8_lossy(name));
 }
 ```
 
-### The `write_tree` Function
+---
 
-```rust
-fn write_tree(dir: &Path) -> String {
-    let mut entries: Vec<Vec<u8>> = Vec::new();
+## STAGE 5: `git write-tree`
 
-    // Get all files and directories in this folder
-    let mut items: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.file_name().unwrap() != ".git") // Skip .git folder!
-        .collect();
+The most complex stage. Recursively creates tree objects for the entire working directory.
 
-    // Sort alphabetically (Git requires this)
-    items.sort_by_key(|p| p.file_name().unwrap().to_owned());
-```
+**Algorithm:**
+1. List all files/directories in current folder (skip `.git`)
+2. Sort alphabetically (Git requirement)
+3. For each **file**: create a blob, store it, add tree entry with mode `100644`
+4. For each **directory**: recursively call `write_tree()`, add tree entry with mode `40000`
+5. Combine all entries into a tree object: `tree <size>\0<entries>`
+6. Hash, compress, store, return the hash
 
-**Step 1: Get all items in directory**
-- Read all files/folders
-- Skip `.git` (don't include the Git repository itself!)
-- Sort alphabetically (Git specification)
-
-```rust
-    for path in items {
-        if path.is_file() {
-            // === HANDLE FILES ===
-            
-            // Read file content
-            let content = fs::read(&path).unwrap();
-            
-            // Create blob format
-            let header = format!("blob {}\0", content.len());
-            let mut store = Vec::new();
-            store.extend(header.as_bytes());
-            store.extend(&content);
-
-            // Compute SHA-1 hash
-            let mut hasher = Sha1::new();
-            hasher.update(&store);
-            let hash = hasher.finalize();
-            let hash_str = format!("{:x}", hash);
-
-            // Compress and store blob
-            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-            encoder.write_all(&store).unwrap();
-            let compressed = encoder.finish().unwrap();
-
-            let dir_path = format!(".git/objects/{}", &hash_str[0..2]);
-            fs::create_dir_all(&dir_path).unwrap();
-            let file_path = format!("{}/{}", &dir_path, &hash_str[2..]);
-            fs::write(&file_path, compressed).unwrap();
-
-            // Create tree entry: "100644 filename\0<20-byte-sha>"
-            let mut entry = Vec::new();
-            entry.extend(format!("100644 {}", path.file_name().unwrap().to_str().unwrap()).as_bytes());
-            entry.push(0);  // Null byte
-            entry.extend(hex_to_bytes(&hash_str));  // SHA-1 as raw bytes
-            entries.push(entry);
-```
-
-**Step 2a: For each FILE**
-1. Read the file content
-2. Create a blob object (same as `hash-object`)
-3. Store it in `.git/objects/`
-4. Create a tree entry for this file
-
-```rust
-        } else if path.is_dir() {
-            // === HANDLE DIRECTORIES ===
-            
-            // Recursively create tree for subdirectory
-            let sub_tree_hash = write_tree(&path);  // RECURSIVE CALL!
-
-            // Create tree entry for directory
-            let mut entry = Vec::new();
-            entry.extend(format!("40000 {}", path.file_name().unwrap().to_str().unwrap()).as_bytes());
-            entry.push(0);
-            entry.extend(hex_to_bytes(&sub_tree_hash));
-            entries.push(entry);
-        }
-    }
-```
-
-**Step 2b: For each DIRECTORY**
-1. Recursively call `write_tree()` on the subdirectory
-2. Get the tree hash for that subdirectory
-3. Create a tree entry pointing to that sub-tree
-
-**This is why it's recursive:**
+**Recursive structure:**
 ```
 project/
-├── file1.txt       → Create blob
-├── file2.txt       → Create blob
-└── subdir/         → Recursively call write_tree("subdir")
-    └── file3.txt   → Create blob (inside recursive call)
+├── file1.txt       -> Create blob, add entry
+├── file2.txt       -> Create blob, add entry
+└── subdir/         -> Recursively call write_tree("subdir")
+    └── file3.txt   -> Create blob (inside recursive call)
 ```
 
+**Key code for tree creation:**
 ```rust
-    // Combine all entries into a tree object
-    let mut tree_store = Vec::new();
-    let header = format!("tree {}\0", entries.iter().map(|e| e.len()).sum::<usize>());
-    tree_store.extend(header.as_bytes());
-    for e in entries {
-        tree_store.extend(e);
-    }
-
-    // Compute SHA-1 for tree
-    let mut hasher = Sha1::new();
-    hasher.update(&tree_store);
-    let tree_hash = hasher.finalize();
-    let tree_hash_str = format!("{:x}", tree_hash);
-
-    // Compress and store tree
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(&tree_store).unwrap();
-    let compressed = encoder.finish().unwrap();
-
-    let dir_path = format!(".git/objects/{}", &tree_hash_str[0..2]);
-    fs::create_dir_all(&dir_path).unwrap();
-    let file_path = format!("{}/{}", &dir_path, &tree_hash_str[2..]);
-    fs::write(&file_path, compressed).unwrap();
-
-    tree_hash_str  // Return the tree hash
-}
+let header = format!("tree {}\0", entries.iter().map(|e| e.len()).sum::<usize>());
 ```
 
-**Step 3: Create the tree object**
-1. Combine all entries
-2. Add header: `tree <total-size>\0`
-3. Hash it
-4. Compress it
-5. Store it in `.git/objects/`
-6. Return the hash
-
-**Real Git equivalent:** `git write-tree`
+The tree size is the total byte length of all entries combined.
 
 ---
 
-## 🔧 Helper Function: `hex_to_bytes`
+## STAGE 6: `git commit-tree <tree_sha> -p <parent_sha> -m <message>`
 
+**What it does:**
+1. Parses arguments: tree SHA, parent(s) with `-p`, message with `-m`
+2. Builds a commit object with:
+   - `tree <sha>` line
+   - `parent <sha>` line(s) (optional, can have multiple parents)
+   - `author` and `committer` lines with timestamp
+   - Blank line
+   - Commit message
+3. Wraps in git object format: `commit <size>\0<content>`
+4. Hashes, compresses, stores, prints the commit hash
+
+**Commit object format:**
+```
+tree 4fd19324531b7ce6f6cfdc6dc791b2ec69b71e17
+parent 92124d7...
+author Your Name <you@example.com> 1706000000 +0000
+committer Your Name <you@example.com> 1706000000 +0000
+
+My commit message
+```
+
+**Argument parsing:**
+```rust
+let mut i = 3;
+while i < args.len() {
+    match args[i].as_str() {
+        "-p" => { parents.push(args[i + 1].clone()); i += 2; }
+        "-m" => { message = args[i + 1].clone(); i += 2; }
+        _ => { eprintln!("Unknown option: {}", args[i]); return; }
+    }
+}
+```
+
+---
+
+## STAGE 7: `git clone <url> <directory>`
+
+The most advanced stage. Clones a remote repository over HTTP using the Git smart protocol v1.
+
+### Step-by-step process:
+
+1. **Create target directory** and initialize `.git` structure
+2. **Discover refs**: `GET <url>/info/refs?service=git-upload-pack`
+   - Parse pkt-line encoded response
+   - Extract ref names and their commit hashes
+   - Find HEAD symref from capabilities
+3. **Fetch packfile**: `POST <url>/git-upload-pack`
+   - Send `want <hash>` for the HEAD commit
+   - Receive sideband-encoded packfile
+4. **Extract packfile** from sideband response (channel 1 = data, 2 = progress, 3 = error)
+5. **Unpack objects** from the packfile:
+   - Parse packfile header (signature `PACK`, version 2, object count)
+   - For each object, read type and decompress:
+     - Type 1 = commit, Type 2 = tree, Type 3 = blob
+     - Type 7 = ref-delta (delta-compressed against another object)
+   - Delta objects are reconstructed using copy/insert instructions
+6. **Checkout** the HEAD commit:
+   - Read commit to find root tree hash
+   - Recursively create files and directories from tree objects
+
+### Pkt-line protocol:
+```
+<4-hex-length><payload>
+0000                     <- flush packet (separator)
+```
+Example: `001e# service=git-upload-pack\n` (length `001e` = 30 bytes total)
+
+### Delta encoding:
+Ref-delta objects reference a base object by SHA-1 and contain instructions:
+- **Copy** (bit 7 set): copy bytes from base object at given offset and size
+- **Insert** (bit 7 clear): insert new literal bytes
+
+---
+
+## Helper Functions
+
+### `hex_to_bytes`
+Converts a 40-char hex string to 20 raw bytes:
 ```rust
 fn hex_to_bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
@@ -450,66 +262,50 @@ fn hex_to_bytes(hex: &str) -> Vec<u8> {
 }
 ```
 
-**What it does:**
-Converts a hex string to raw bytes.
+Tree entries store SHA-1 as raw 20 bytes, not as the 40-char hex representation.
 
-**Example:**
-- Input: `"a1b2c3"`
-- Output: `[161, 178, 195]` (bytes)
+### `save_object`
+Shared function for storing git objects: computes SHA-1, compresses with zlib, writes to `.git/objects/`. Skips writing if the object already exists.
 
-**Why needed?**
-Tree entries store SHA-1 hashes as **raw 20 bytes**, not as a 40-character hex string.
-
-```
-Hash as hex string: "abc123..." (40 chars)
-Hash as bytes: [0xab, 0xc1, 0x23, ...] (20 bytes)
-```
+### `load_object_content`
+Reads a git object from disk, decompresses it, skips the header, returns raw content.
 
 ---
 
-## 🎯 Summary
+## Summary
 
-### Flow of Objects:
+### Object flow:
 
 ```
-1. FILE → hash-object → BLOB object → stored in .git/objects/
-2. DIRECTORY → write-tree → TREE object → references BLOBs/sub-TREEs
-3. Multiple files/dirs → write-tree → ROOT TREE → represents entire project
+FILE       -> hash-object -> BLOB object   -> stored in .git/objects/
+DIRECTORY  -> write-tree  -> TREE object   -> references BLOBs and sub-TREEs
+SNAPSHOT   -> commit-tree -> COMMIT object -> references a TREE + parent commits
+REMOTE     -> clone       -> fetch + unpack all objects + checkout files
 ```
 
-### Object Types:
+### Object types:
 
-| Type | Contains | Example |
-|------|----------|---------|
-| **Blob** | File content | `"Hello, Git!"` |
-| **Tree** | Directory listing | `"100644 file1.txt\0<sha>"` |
-| **Commit** | Snapshot + metadata | Not implemented yet (Stage 6+) |
+| Type       | Contains            | Stored as                     |
+|------------|---------------------|-------------------------------|
+| **Blob**   | File content        | `blob <size>\0<content>`      |
+| **Tree**   | Directory listing   | `tree <size>\0<entries>`      |
+| **Commit** | Snapshot + metadata | `commit <size>\0<content>`    |
 
-### Key Concepts:
+### Key concepts:
 
-1. **Content-Addressable Storage**: Files identified by their SHA-1 hash
-2. **Compression**: Everything stored compressed with zlib
-3. **Object Format**: `<type> <size>\0<content>`
-4. **Tree Recursion**: Directories stored as trees, which reference other trees
-5. **Immutability**: Once stored, objects never change (hash would change)
+1. **Content-addressable storage**: objects identified by their SHA-1 hash
+2. **Compression**: everything stored compressed with zlib
+3. **Object format**: `<type> <size>\0<content>`
+4. **Tree recursion**: directories stored as trees referencing other trees
+5. **Immutability**: once stored, objects never change (the hash would change)
+6. **Pkt-line protocol**: length-prefixed lines used for Git smart HTTP communication
 
----
+### What each stage tests:
 
-## 📚 What Each Stage Tests:
-
-- **Stage 1**: Can you create the basic Git structure?
-- **Stage 2**: Can you read and decompress objects?
-- **Stage 3**: Can you create and store blob objects?
-- **Stage 4**: Can you parse tree objects?
-- **Stage 5**: Can you recursively build trees for directories?
-
----
-
-## Next Steps (Stage 6+):
-
-After Stage 5, you'd implement:
-- **commit-tree**: Create commit objects
-- **clone**: Download repositories from remote
-- **More advanced features**: branches, merging, etc.
-
-Your implementation is a simplified but functional Git! 🎉
+- **Stage 1 (init)**: Can you create the basic Git directory structure?
+- **Stage 2 (cat-file)**: Can you read and decompress objects?
+- **Stage 3 (hash-object)**: Can you create and store blob objects?
+- **Stage 4 (ls-tree)**: Can you parse tree objects?
+- **Stage 5 (write-tree)**: Can you recursively build trees for directories?
+- **Stage 6 (commit-tree)**: Can you create commit objects with parents and messages?
+- **Stage 7 (clone)**: Can you fetch and unpack a remote repository over HTTP?

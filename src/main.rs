@@ -563,9 +563,11 @@ fn save_object(store: &[u8]) -> Result<String, String> {
     fs::create_dir_all(&dir_path)
         .map_err(|e| format!("Failed to create directory: {}", e))?;
     let file_path = format!("{}/{}", &dir_path, &hash_str[2..]);
-    fs::write(&file_path, compressed)
-        .map_err(|e| format!("Failed to write object: {}", e))?;
-    
+    if !Path::new(&file_path).exists() {
+        fs::write(&file_path, compressed)
+            .map_err(|e| format!("Failed to write object: {}", e))?;
+    }
+
     Ok(hash_str)
 }
 
@@ -838,7 +840,9 @@ fn main() {
             let dir_path = format!(".git/objects/{}", &hash_str[0..2]);
             fs::create_dir_all(&dir_path).unwrap();
             let file_path = format!("{}/{}", &dir_path, &hash_str[2..]);
-            fs::write(&file_path, compressed).unwrap();
+            if !Path::new(&file_path).exists() {
+                fs::write(&file_path, compressed).unwrap();
+            }
         }
 
         // ================= GIT LS-TREE (Stage 4) =====================
@@ -976,7 +980,9 @@ fn main() {
             let dir_path = format!(".git/objects/{}", &hash_str[0..2]);
             fs::create_dir_all(&dir_path).unwrap();
             let file_path = format!("{}/{}", &dir_path, &hash_str[2..]);
-            fs::write(&file_path, compressed).unwrap();
+            if !Path::new(&file_path).exists() {
+                fs::write(&file_path, compressed).unwrap();
+            }
         }
 
         //==================== GIT CLONE (Stage 7) =================
@@ -1190,7 +1196,9 @@ fn write_tree(dir: &Path) -> String {
             let dir_path = format!(".git/objects/{}", &hash_str[0..2]);
             fs::create_dir_all(&dir_path).unwrap();
             let file_path = format!("{}/{}", &dir_path, &hash_str[2..]);
-            fs::write(&file_path, compressed).unwrap();
+            if !Path::new(&file_path).exists() {
+                fs::write(&file_path, compressed).unwrap();
+            }
 
             // Format tree entry: "<mode> <name>\0<20_byte_sha>"
             let mut entry = Vec::new();
@@ -1234,7 +1242,9 @@ fn write_tree(dir: &Path) -> String {
     let dir_path = format!(".git/objects/{}", &tree_hash_str[0..2]);
     fs::create_dir_all(&dir_path).unwrap();
     let file_path = format!("{}/{}", &dir_path, &tree_hash_str[2..]);
-    fs::write(&file_path, compressed).unwrap();
+    if !Path::new(&file_path).exists() {
+        fs::write(&file_path, compressed).unwrap();
+    }
 
     tree_hash_str
 }
